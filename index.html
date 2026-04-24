@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jeffrey's Shift - FNAF 2D</title>
+    <style>
+        * { box-sizing: border-box; touch-action: none; user-select: none; }
+        body { margin: 0; background: #000; color: #fff; font-family: 'Courier New', monospace; overflow: hidden; }
+        
+        /* O Viewport é a "janela" que vê o jogo */
+        #viewport { 
+            position: relative; width: 100vw; height: 65vh; 
+            overflow: hidden; border-bottom: 3px solid #444; background: #111;
+        }
+        #gameCanvas { position: absolute; background: #3b4d7a; } /* Cor azul do seu mapa */
+
+        /* Interface */
+        #hud { position: absolute; top: 10px; left: 10px; z-index: 10; pointer-events: none; }
+        #minimap-ui { 
+            position: absolute; top: 10px; right: 10px; 
+            width: 90px; height: 120px; border: 2px solid #fff; 
+            background: rgba(0,0,0,0.8); z-index: 10;
+        }
+
+        /* Botões Mobile Estilizados */
+        #controls { height: 35vh; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px; background: #050505; }
+        .btn { 
+            background: #222; border: 2px solid #444; border-radius: 10px;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            font-size: 14px; font-weight: bold; color: #aaa;
+        }
+        .btn:active { background: #444; color: #fff; }
+        .action-btn { background: #4b3621; color: #ffd700; border-color: #ffd700; }
+
+        /* Diálogos e Diário */
+        #msg-box { 
+            position: absolute; bottom: 10px; left: 5%; width: 90%; 
+            background: rgba(0,0,0,0.9); border: 1px solid #ffd700; 
+            padding: 8px; display: none; z-index: 20;
+        }
+        #diary-overlay { 
+            position: fixed; top: 5%; left: 5%; width: 90%; height: 50%; 
+            background: #fdf5e6; color: #222; border: 8px solid #8b4513; 
+            display: none; z-index: 100; padding: 15px; overflow-y: auto;
+        }
+    </style>
+</head>
+<body>
+
+<div id="viewport">
+    <canvas id="gameCanvas"></canvas>
+    <div id="hud">
+        Noite 1 | Tempo: <span id="time">01:20</span><br>
+        Bateria: <span id="bat">100</span>%
+    </div>
+    <canvas id="minimap-ui" width="90" height="120"></canvas>
+    <div id="msg-box"><b id="char-name"></b>: <span id="char-msg"></span></div>
+    <div id="diary-overlay" onclick="this.style.display='none'">
+        <h3 id="diary-title"></h3>
+        <p id="diary-body"></p>
+        <small>(Toque para fechar)</small>
+    </div>
+</div>
+
+<div id="controls">
+    <div class="btn" onclick="act('up')">▲<br>CIMA</div>
+    <div class="btn action-btn" onclick="interact()">[E]<br>INTERAGIR</div>
+    <div class="btn" onclick="act('down')">▼<br>BAIXO</div>
+    <div class="btn" onclick="act('left')">◀<br>ESQ</div>
+    <div class="btn action-btn" onclick="toggleFlash()">[F]<br>LANTERNA</div>
+    <div class="btn" onclick="act('right')">▶<br>DIR</div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const mCanvas = document.getElementById('minimap-ui');
+    const mCtx = mCanvas.getContext('2d');
+
+    // Configuração do Mapa (Baseado na sua imagem 600x800)
+    const WORLD_W = 600;
+    const WORLD_H = 800;
+    canvas.width = WORLD_W;
+    canvas.height = WORLD_H;
+
+    let player = { x: 300, y: 700, w: 25, h: 25, hide: false, diaries: 0 };
+    let flash = false;
+    let battery = 100;
+    let time = 80;
+
+    // Paredes Pretas do seu desenho
+    const walls = [
+        {x: 0, y: 0, w: 200, h: 100}, {x: 400, y: 0, w: 200, h: 100}, // Topo
+        {x: 480, y: 50, w: 120, h: 250}, // Parede Escritório
+        {x: 290, y: 250, w: 150, h: 150}, // Parede em L central
+        {x: 310, y: 460, w: 290, h: 60},  // Divisória Cozinha
+        {x: 310, y: 520, w: 60, h: 180}   // Vertical Cozinha
+    ];
+
+    // Móveis (Esconderijos e Itens)
+    const props = [
+        {x: 120, y: 100, type: 'lixo', col: '#95a5a6'},
+        {x: 20, y: 130, type: 'rosa', col: 'pink'},
+        {x: 140, y: 410, type: 'mesa', col: '#a06d92'},
+        {x: 240, y: 410, type: 'mesa', col: '#a06d92'},
+        {x: 470, y: 410, type: 'rosa', col: 'pink'},
+        {x: 540, y: 410, type: 'branco', col: 'white'},
+        {x: 450, y: 720, type: 'gold', col: 'gold'}
+    ];
+
+    function gameLoop() {
+        ctx.clearRect(0,0, WORLD_W, WORLD_H);
+        
+        // Câmera: Centraliza no player mas respeita as bordas do mapa
+        let camX = Math.max(0, Math.min(player.x - window.innerWidth/2, WORLD_W - window.innerWidth));
+        let camY = Math.max(0, Math.min(player.y - (window.innerHeight*0.65)/2, WORLD_H - (window.innerHeight*0.65)));
+        
+        canvas.style.left = -camX + "px";
+        canvas.style.top = -camY + "px";
+
+        // Desenhar Chão
+        ctx.fillStyle = "#3b4d7a";
+        ctx.fillRect(0,0, WORLD_W, WORLD_H);
+
+        // Desenhar Paredes
+        ctx.fillStyle = "black";
+        walls.forEach(w => ctx.fillRect(w.x, w.y, w.w, w.h));
+
+        // Desenhar Móveis
+        props.forEach(p => {
+            ctx.fillStyle = p.col;
+            ctx.fillRect(p.x, p.y, 50, 60);
+        });
+
+        // Desenhar Jeffrey
+        if(!player.hide) {
+            ctx.fillStyle = "cyan";
+            ctx.fillRect(player.x, player.y, player.w, player.h);
+            if(flash) {
+                ctx.fillStyle = "rgba(255,255,200,0.15)";
+                ctx.beginPath(); ctx.arc(player.x+12, player.y+12, 120, 0, 7); ctx.fill();
+            }
+        }
+
+        drawMinimap();
+        requestAnimationFrame(gameLoop);
+    }
+
+    function drawMinimap() {
+        mCtx.fillStyle = "#222"; mCtx.fillRect(0,0,90,120);
+        mCtx.fillStyle = "cyan";
+        mCtx.fillRect(player.x/6.6, player.y/6.6, 5, 5);
+    }
+
+    function act(dir) {
+        if(player.hide && dir !== 'down') return;
+        if(player.hide && dir === 'down') { player.hide = false; return; }
+
+        let s = 20; // Passo da movimentação
+        let nx = player.x, ny = player.y;
+
+        if(dir === 'up') ny -= s;
+        if(dir === 'down') ny += s;
+        if(dir === 'left') nx -= s;
+        if(dir === 'right') nx += s;
+
+        // Checar Colisão
+        let hit = false;
+        walls.forEach(w => {
+            if(nx < w.x+w.w && nx+25 > w.x && ny < w.y+w.h && ny+25 > w.y) hit = true;
+        });
+
+        if(!hit && nx >= 0 && nx <= WORLD_W-25 && ny >= 0 && ny <= WORLD_H-25) {
+            player.x = nx; player.y = ny;
+        }
+    }
+
+    function interact() {
+        props.forEach(p => {
+            let d = Math.hypot(player.x - p.x, player.y - p.y);
+            if(d < 60) {
+                if(p.type === 'lixo') {
+                    showDiary("Nota de Afton", "O Ivan... ele não merecia. Michael vai pagar. Elizabeth, por que você entrou lá?");
+                } else if (p.type !== 'gold') {
+                    player.hide = true;
+                    say("Jeffrey", "Escondido... Tomara que eles passem reto.");
+                }
+            }
+        });
+    }
+
+    function showDiary(t, b) {
+        document.getElementById('diary-overlay').style.display = 'block';
+        document.getElementById('diary-title').innerText = t;
+        document.getElementById('diary-body').innerText = b;
+    }
+
+    function toggleFlash() { if(battery > 0) flash = !flash; }
+
+    function say(name, text) {
+        const b = document.getElementById('msg-box');
+        document.getElementById('char-name').innerText = name;
+        document.getElementById('char-msg').innerText = text;
+        b.style.display = 'block';
+        setTimeout(() => b.style.display = 'none', 3000);
+    }
+
+    // Timer
+    setInterval(() => {
+        if(time > 0) {
+            time--;
+            let m = Math.floor(time/60), s = time%60;
+            document.getElementById('time').innerText = `0${m}:${s<10?'0':''}${s}`;
+        }
+    }, 1000);
+
+    gameLoop();
+    say("Jeffrey", "...caramba esse lugar é bem mais assustador de noite né");
+</script>
+</body>
+</html>
